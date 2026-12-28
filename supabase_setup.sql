@@ -5,8 +5,7 @@
 -- Settings you may change are marked CONFIG.
 -- DATA POLICY: these tables hold AUTH DETAILS ONLY (name, email, referral code, trial
 -- dates, access codes, payment order numbers). Never add columns or tables for book records or CSV data.
--- NOTE: written to match database.js (test) but not yet run against a live
--- project. Test it in a Supabase dev project first.
+-- Safe to run again: it does not delete accounts or codes.
 -- =====================================================================
 
 create table if not exists public.profiles (
@@ -264,7 +263,7 @@ grant execute on function public.get_account()              to authenticated;
 grant execute on function public.complete_first_login(text) to authenticated;
 grant execute on function public.redeem_access_code(text)   to authenticated;
 
--- Example: create a campaign referral code and an admin access code anyone can redeem
--- insert into public.campaign_codes (code, label) values ('LAUNCH2026', 'Launch offer');
--- insert into public.access_codes (code, owner_id, source, hours) values ('AC-PREM-30D0-0001', null, 'purchase', 720);   -- 30 days Premium
--- insert into public.access_codes (code, owner_id, source, hours) values ('AC-PREM-1YR0-0001', null, 'purchase', 8760);  -- 1 year Premium
+-- Example: create a campaign referral code and an admin access code anyone can redeem.
+-- Use your own random codes and never save the real ones in this file: the repository is public.
+-- insert into public.campaign_codes (code, label) values ('<YOUR-CODE>', 'Launch offer');
+-- insert into public.access_codes (code, owner_id, source, hours) values ('<RANDOM-CODE>', null, 'admin', 720);   -- 720 = 30 days, 8760 = 1 year
