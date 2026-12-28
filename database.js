@@ -26,6 +26,7 @@
      Backend.getAccount()                 -> {server_time, profile, codes[], referrals[]}
      Backend.completeFirstLogin(refCode)  -> account   (starts the free trial)
      Backend.redeemAccessCode(code)       -> account   (24 hours of access)
+     Backend.buyPremium()                 -> account   (1 year; a simulated payment in test mode)
      Backend.test                         (test mode only) panel + helpers
    Error codes: not_authenticated, referral_required, invalid_referral_code,
      already_registered, no_profile, invalid_code, code_already_used,
@@ -36,6 +37,7 @@
   var KEY = 'ffr_testdb_v1', SES = 'ffr_testsession_v1', ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   /* Embedded copy of test_data.json, used when the file cannot be fetched (opening the page from file://). */
   var SEED = {"_readme":"Test database. Dates like -45d / +25d / -3h are relative to when the test DB is created or reset. A code's hours = the Premium time it adds (24 = referral reward, 720 = 30 days, 8760 = 1 year). Replace database.js with the Supabase version to go live.","config":{"trial_days":30,"access_hours":24,"referral_required":false,"app_url":""},"campaign_codes":["LAUNCH2026"],"users":[{"id":"u-asha","email":"asha.mehta@example.com","name":"Asha Mehta"},{"id":"u-rohit","email":"rohit.verma@example.com","name":"Rohit Verma"},{"id":"u-neha","email":"neha.kapoor@example.com","name":"Neha Kapoor"}],"profiles":[{"id":"u-asha","email":"asha.mehta@example.com","full_name":"Asha Mehta","referral_code":"FFR-ASHA01","referred_by":null,"first_login_at":"-45d","trial_ends_at":"-15d","access_until":"-9d"},{"id":"u-neha","email":"neha.kapoor@example.com","full_name":"Neha Kapoor","referral_code":"FFR-NEHA02","referred_by":"u-asha","first_login_at":"-5d","trial_ends_at":"+25d","access_until":null}],"access_codes":[{"code":"AC-7K3M-92QX-41ZD","owner_id":"u-asha","state":"Not Used","source":"referral","referred_user_id":"u-neha","created_at":"-5d","used_at":null,"used_by":null,"hours":24},{"code":"AC-5H8P-11WN-00BC","owner_id":"u-asha","state":"Used","source":"referral","referred_user_id":null,"created_at":"-12d","used_at":"-10d","used_by":"u-asha","hours":24},{"code":"AC-FREE-0000-0001","owner_id":null,"state":"Not Used","source":"admin","referred_user_id":null,"created_at":"-1d","used_at":null,"used_by":null,"hours":24},{"code":"AC-PREM-30D0-0001","owner_id":null,"state":"Not Used","source":"purchase","hours":720,"referred_user_id":null,"created_at":"-1d","used_at":null,"used_by":null},{"code":"AC-PREM-1YR0-0001","owner_id":null,"state":"Not Used","source":"purchase","hours":8760,"referred_user_id":null,"created_at":"-1d","used_at":null,"used_by":null}]};
+  var PAY = { enabled: true, price: 99, renewal: 999, hours: 8760 };   /* rupees; keep in step with premium_quote() in supabase_setup.sql */
   var db = null;
 
   function E(code, msg) { var e = new Error(msg || code); e.code = code; return e; }
@@ -78,6 +80,7 @@
     return {
       server_time: iso(now()),
       profile: prof(id),
+      has_paid: (db.payments || []).some(function (x) { return x.user_id === id; }),
       codes: db.access_codes.filter(function (c) { return c.owner_id === id; }).sort(function (a, b) { return ts(b.created_at) - ts(a.created_at); }),
       allowed: AL().filter(function (l) { return l.owner_id === id; }).map(function (l) { var u = byId(l.user_id) || {}; return { email: u.email, name: u.full_name, added_at: l.added_at }; }),
       shared_with_me: AL().filter(function (l) { return l.user_id === id; }).map(function (l) { var o = byId(l.owner_id) || {}; return { owner_id: l.owner_id, email: o.email, name: o.full_name }; }),
@@ -130,7 +133,7 @@
       db = stored(); if (db) return Promise.resolve();
       return seedFromFile().then(function (s) { db = resolve(s); save(); });
     },
-    getConfig: function () { return db.config; },
+    getConfig: function () { if (!db.config.payment) db.config.payment = PAY; return db.config; },
     auth: {
       signInWithGoogle: function () { return chooser(); },
       getUser: function () { try { var id = uid(); return Promise.resolve(publicUser(db.users.filter(function (u) { return u.id === id; })[0])); } catch (e) { return Promise.resolve(null); } },
@@ -189,6 +192,20 @@
         if (!o.backup_key) { o.backup_key = mkKey(); save(); }
         return Promise.resolve({ key: o.backup_key, owner_email: o.email });
       } catch (er) { return Promise.reject(er); }
+    },
+
+    /* Test version of a purchase: no money moves. Adds one year, like the live payment webhook. */
+    buyPremium: function () {
+      try {
+        var id = uid(), p = prof(id), t = now(), c = db.config.payment || PAY, amt;
+        if (!p) throw E('no_profile');
+        db.payments = db.payments || [];
+        amt = db.payments.some(function (x) { return x.user_id === id; }) ? c.renewal : c.price;
+        if (!window.confirm('TEST PAYMENT: pay \u20b9' + amt + ' for 1 year of Premium? No money is charged.')) throw E('cancelled');
+        db.payments.push({ order_id: 'test_' + rnd(8), user_id: id, amount: amt, paid_at: iso(t) });
+        p.access_until = iso(Math.max(t, ts(p.trial_ends_at), ts(p.access_until)) + c.hours * 36e5);
+        save(); return Promise.resolve(account(id));
+      } catch (e) { return Promise.reject(e); }
     },
 
     /* Redeem: code must exist, be "Not Used" and belong to this user (or to nobody).

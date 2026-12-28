@@ -4,7 +4,7 @@
 -- Google OAuth client ID/secret, and add your site URL to Redirect URLs.
 -- Settings you may change are marked CONFIG.
 -- DATA POLICY: these tables hold AUTH DETAILS ONLY (name, email, referral code, trial
--- dates, access codes). Never add columns or tables for book records or CSV data.
+-- dates, access codes, payment order numbers). Never add columns or tables for book records or CSV data.
 -- NOTE: written to match database.js (test) but not yet run against a live
 -- project. Test it in a Supabase dev project first.
 -- =====================================================================
@@ -49,6 +49,20 @@ create index if not exists access_codes_owner_idx on public.access_codes(owner_i
 -- free month but do not create a reward code for anyone.
 create table if not exists public.campaign_codes (code text primary key, label text);
 
+-- Premium purchases (Razorpay). Order details only: never card, UPI or bank details.
+create table if not exists public.payments (
+  order_id   text primary key,
+  user_id    uuid references public.profiles(id) on delete set null,
+  amount     int  not null,                               -- in paise
+  currency   text not null default 'INR',
+  status     text not null default 'created' check (status in ('created','paid')),
+  payment_id text unique,
+  created_at timestamptz not null default now(),
+  paid_at    timestamptz
+);
+create index if not exists payments_user_idx on public.payments(user_id);
+alter table public.payments enable row level security;
+
 -- Lock the tables: the app can only use the functions below.
 alter table public.profiles       enable row level security;
 alter table public.access_codes   enable row level security;
@@ -63,6 +77,7 @@ begin
   select * into p from public.profiles where id = uid;
   return jsonb_build_object(
     'server_time', now(),
+    'has_paid', exists (select 1 from public.payments where user_id = uid and status = 'paid'),
     'profile', case when p.id is null then null else to_jsonb(p) end,
     'codes', coalesce((select jsonb_agg(to_jsonb(c) order by c.created_at desc)
                        from public.access_codes c where c.owner_id = uid), '[]'::jsonb),
@@ -133,7 +148,7 @@ declare
   p public.profiles%rowtype; ac public.access_codes%rowtype;
 begin
   if uid is null then raise exception 'not_authenticated'; end if;
-  select * into p from public.profiles where id = uid;
+  select * into p from public.profiles where id = uid for update;   -- lock, so two codes used at once both count
   if not found then raise exception 'no_profile'; end if;
   select * into ac from public.access_codes where code = upper(trim(coalesce(c, ''))) for update;
   if not found then raise exception 'invalid_code'; end if;
@@ -191,6 +206,39 @@ revoke all on function public.add_allowed(text)    from public, anon;
 revoke all on function public.remove_allowed(text) from public, anon;
 revoke all on function public.get_backup_key(uuid) from public, anon;
 grant execute on function public.add_allowed(text), public.remove_allowed(text), public.get_backup_key(uuid) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- PAYMENTS. Called only by the two Edge Functions (service role), never by the app.
+-- CONFIG: price of one year in paise: first year, then every later year.
+create or replace function public.premium_quote(u uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select case when exists (select 1 from public.payments where user_id = u and status = 'paid') then 99900 else 9900 end
+$$;
+
+create or replace function public.record_order(u uuid, o text, a int) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.payments (order_id, user_id, amount) values (o, u, a);
+end $$;
+
+-- Adds one year of Premium once per order, however many times Razorpay repeats the message.
+create or replace function public.confirm_payment(o text, pid text, a int, cur text) returns text
+language plpgsql security definer set search_path = public as $$
+declare pay public.payments%rowtype;
+begin
+  select * into pay from public.payments where order_id = o for update;
+  if not found then return 'unknown_order'; end if;
+  if pay.status = 'paid' then return 'already_paid'; end if;
+  if pay.amount <> a or pay.currency <> cur then return 'amount_mismatch'; end if;
+  update public.payments set status = 'paid', payment_id = pid, paid_at = now() where order_id = o;
+  update public.profiles set access_until = greatest(now(), trial_ends_at, coalesce(access_until, '-infinity'::timestamptz))
+                                            + make_interval(hours => 8760) where id = pay.user_id;
+  return 'ok';
+end $$;
+revoke all on function public.premium_quote(uuid)                     from public, anon, authenticated;
+revoke all on function public.record_order(uuid, text, int)           from public, anon, authenticated;
+revoke all on function public.confirm_payment(text, text, int, text)  from public, anon, authenticated;
+grant execute on function public.premium_quote(uuid), public.record_order(uuid, text, int), public.confirm_payment(text, text, int, text) to service_role;
 
 -- PLANS: Premium = the free first month or any active access code; otherwise the user is on the Free plan.
 -- The plan limits themselves are enforced in the app, not here.
