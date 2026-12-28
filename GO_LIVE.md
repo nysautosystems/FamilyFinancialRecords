@@ -8,7 +8,13 @@ The app runs in test mode until step 3. Try everything in a Supabase **developme
 3. In Authentication > URL Configuration, add your site address and `https://YOUR-SITE/family_financial_record.html`.
 4. Run `supabase_setup.sql` in the SQL editor.
 
-## 2. Payment (Razorpay)
+### Free first year: code FREEONE
+- Each user can apply it once. Premium lasts until 1 year after the day they registered, and the code is refused after that day.
+- To stop the offer, set `v_free_code` to `''` in `redeem_access_code()` (SQL) and `free_code` to `''` in `database.js`, then change the pricing text in `index.html` and `languages.js`.
+
+## 2. Payment (Razorpay): not used for now
+Payment is switched off. Skip this section until you want to charge. Before switching it on, check `premium_quote()`: it charges Rs. 99 for a user's first payment, but the website now says Rs. 999 after the free year.
+
 1. Create a Razorpay account. Use test keys first. Turn on automatic capture of payments.
 2. Set the secrets and deploy both functions from this folder:
    ```

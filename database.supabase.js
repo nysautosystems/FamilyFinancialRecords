@@ -17,11 +17,13 @@
   var LIB = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
   /* Must match the numbers in supabase_setup.sql (the SQL functions are the real authority). */
   var CONFIG = { trial_days: 30, access_hours: 24, referral_required: false, app_url: '',
+    free_code: 'FREEONE',   /* shared code, once per user: Premium until 1 year after registration. '' hides the offer; must match v_free_code in the SQL */
     payment: { enabled: false, price: 99, renewal: 999, hours: 8760 } };   /* set enabled: true after the Razorpay steps in GO_LIVE.md; prices must match premium_quote() */
   var CHECKOUT = 'https://checkout.razorpay.com/v1/checkout.js';   /* app_url: your public link, used when sharing */
   var KNOWN = ['not_authenticated', 'referral_required', 'invalid_referral_code', 'already_registered', 'no_profile',
                'invalid_code', 'code_already_used', 'code_not_yours', 'access_still_active',
-    'premium_required', 'user_not_found', 'cannot_add_self', 'already_allowed', 'allow_limit', 'access_denied', 'owner_not_found'];
+    'premium_required', 'user_not_found', 'cannot_add_self', 'already_allowed', 'allow_limit', 'access_denied', 'owner_not_found',
+    'free_year_used', 'free_year_ended', 'free_year_not_needed'];
   var sb = null;
 
   function E(code, msg) { var e = new Error(msg || code); e.code = code; return e; }

@@ -30,14 +30,16 @@
      Backend.test                         (test mode only) panel + helpers
    Error codes: not_authenticated, referral_required, invalid_referral_code,
      already_registered, no_profile, invalid_code, code_already_used,
-     code_not_yours, access_still_active, network, cancelled
+     code_not_yours, access_still_active, network, cancelled,
+     free_year_used, free_year_ended, free_year_not_needed
    ===================================================================== */
 (function () {
   'use strict';
   var KEY = 'ffr_testdb_v1', SES = 'ffr_testsession_v1', ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   /* Embedded copy of test_data.json, used when the file cannot be fetched (opening the page from file://). */
   var SEED = {"_readme":"Test database. Dates like -45d / +25d / -3h are relative to when the test DB is created or reset. A code's hours = the Premium time it adds (24 = referral reward, 720 = 30 days, 8760 = 1 year). Replace database.js with the Supabase version to go live.","config":{"trial_days":30,"access_hours":24,"referral_required":false,"app_url":""},"campaign_codes":["LAUNCH2026"],"users":[{"id":"u-asha","email":"asha.mehta@example.com","name":"Asha Mehta"},{"id":"u-rohit","email":"rohit.verma@example.com","name":"Rohit Verma"},{"id":"u-neha","email":"neha.kapoor@example.com","name":"Neha Kapoor"}],"profiles":[{"id":"u-asha","email":"asha.mehta@example.com","full_name":"Asha Mehta","referral_code":"FFR-ASHA01","referred_by":null,"first_login_at":"-45d","trial_ends_at":"-15d","access_until":"-9d"},{"id":"u-neha","email":"neha.kapoor@example.com","full_name":"Neha Kapoor","referral_code":"FFR-NEHA02","referred_by":"u-asha","first_login_at":"-5d","trial_ends_at":"+25d","access_until":null}],"access_codes":[{"code":"AC-7K3M-92QX-41ZD","owner_id":"u-asha","state":"Not Used","source":"referral","referred_user_id":"u-neha","created_at":"-5d","used_at":null,"used_by":null,"hours":24},{"code":"AC-5H8P-11WN-00BC","owner_id":"u-asha","state":"Used","source":"referral","referred_user_id":null,"created_at":"-12d","used_at":"-10d","used_by":"u-asha","hours":24},{"code":"AC-FREE-0000-0001","owner_id":null,"state":"Not Used","source":"admin","referred_user_id":null,"created_at":"-1d","used_at":null,"used_by":null,"hours":24},{"code":"AC-PREM-30D0-0001","owner_id":null,"state":"Not Used","source":"purchase","hours":720,"referred_user_id":null,"created_at":"-1d","used_at":null,"used_by":null},{"code":"AC-PREM-1YR0-0001","owner_id":null,"state":"Not Used","source":"purchase","hours":8760,"referred_user_id":null,"created_at":"-1d","used_at":null,"used_by":null}]};
-  var PAY = { enabled: true, price: 99, renewal: 999, hours: 8760 };   /* rupees; keep in step with premium_quote() in supabase_setup.sql */
+  var FREE = 'FREEONE';   /* shared code, once per user: Premium until 1 year after registration. '' = off. Same as v_free_code in supabase_setup.sql */
+  var PAY = { enabled: false, price: 99, renewal: 999, hours: 8760 };   /* payment is off for now (T010); rupees; keep in step with premium_quote() in supabase_setup.sql */
   var db = null;
 
   function E(code, msg) { var e = new Error(msg || code); e.code = code; return e; }
@@ -133,7 +135,7 @@
       db = stored(); if (db) return Promise.resolve();
       return seedFromFile().then(function (s) { db = resolve(s); save(); });
     },
-    getConfig: function () { if (!db.config.payment) db.config.payment = PAY; return db.config; },
+    getConfig: function () { db.config.payment = PAY; db.config.free_code = FREE; return db.config; },
     auth: {
       signInWithGoogle: function () { return chooser(); },
       getUser: function () { try { var id = uid(); return Promise.resolve(publicUser(db.users.filter(function (u) { return u.id === id; })[0])); } catch (e) { return Promise.resolve(null); } },
@@ -214,6 +216,14 @@
       try {
         var id = uid(), p = prof(id), cfg = db.config, t = now();
         if (!p) throw E('no_profile');
+        if (FREE && clean(c) === FREE) {
+          var end = new Date(ts(p.first_login_at)); end = end.setUTCFullYear(end.getUTCFullYear() + 1);
+          if (p.free_year_at) throw E('free_year_used');
+          if (t >= end) throw E('free_year_ended');
+          if (Math.max(ts(p.trial_ends_at), ts(p.access_until)) >= end) throw E('free_year_not_needed');
+          p.free_year_at = iso(t); p.access_until = iso(end);
+          save(); return Promise.resolve(account(id));
+        }
         var code = clean(c), ac = db.access_codes.filter(function (a) { return a.code === code; })[0];
         if (!ac) throw E('invalid_code');
         if (ac.state === 'Used') throw E('code_already_used');

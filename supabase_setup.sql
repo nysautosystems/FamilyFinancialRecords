@@ -23,6 +23,9 @@ create table if not exists public.profiles (
 -- Key that locks this user's backup files (a secret, never any book data).
 alter table public.profiles add column if not exists backup_key text not null default encode(extensions.gen_random_bytes(32), 'base64');
 
+-- When this user applied the free first-year code (null = not used yet).
+alter table public.profiles add column if not exists free_year_at timestamptz;
+
 -- Allow access: owner lets an existing user restore the owner's backup files.
 create table if not exists public.allowed_access (
   owner_id uuid not null references public.profiles(id) on delete cascade,
@@ -145,11 +148,22 @@ language plpgsql security definer set search_path = public, extensions as $$
 declare
   uid uuid := auth.uid();
   v_hours int := 24;                 -- CONFIG: hours of access per code
+  v_free_code text := 'FREEONE';     -- CONFIG: shared code, once per user: Premium until 1 year after registration. '' = off
+  v_end timestamptz;
   p public.profiles%rowtype; ac public.access_codes%rowtype;
 begin
   if uid is null then raise exception 'not_authenticated'; end if;
   select * into p from public.profiles where id = uid for update;   -- lock, so two codes used at once both count
   if not found then raise exception 'no_profile'; end if;
+  if v_free_code <> '' and upper(trim(coalesce(c, ''))) = v_free_code then
+    v_end := p.first_login_at + interval '1 year';
+    if p.free_year_at is not null then raise exception 'free_year_used'; end if;
+    if now() >= v_end then raise exception 'free_year_ended'; end if;
+    if greatest(p.trial_ends_at, coalesce(p.access_until, '-infinity'::timestamptz)) >= v_end then raise exception 'free_year_not_needed'; end if;
+    update public.profiles set free_year_at = now(), access_until = v_end where id = uid;
+    return public.get_account();
+  end if;
+
   select * into ac from public.access_codes where code = upper(trim(coalesce(c, ''))) for update;
   if not found then raise exception 'invalid_code'; end if;
   if ac.state = 'Used' then raise exception 'code_already_used'; end if;
